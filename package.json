@@ -1,0 +1,13 @@
+{
+  "name": "nimwitz",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nimwitz shared-world survival server",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.cjs",
+    "test": "node --test server.test.cjs tests/sim.cjs tests/world.cjs",
+    "test:sim": "node tests/sim.cjs"
+  },
+  "dependencies": { "ws": "8.23.4" }
+}
