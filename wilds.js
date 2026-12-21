@@ -39,8 +39,8 @@ window.createWilds = function createWilds(sim, world, ai) {
   function create(kind,name,p,extra={}) {
     const a=sim.spawn(name,p,true,kind);
     a.ai={think:sim.time+random()*.4,step:0,scan:0,stuck:0,aimAt:0,burst:0,pause:0,healAt:0,retreat:0,avoid:0,rest:0,
-      side:random()<.5?-1:1,home:{x:p.x,z:p.z},precision:.03,barkAt:0,...extra};
-    a.yaw=random()*PI*2;
+      side:random()<.5?-1:1,home:{x:p.x,z:p.z},pitch:0,yaw:0,precision:.03,barkAt:0,...extra};
+    a.yaw=a.ai.yaw=random()*PI*2;
     return a;
   }
   function remove(a) {

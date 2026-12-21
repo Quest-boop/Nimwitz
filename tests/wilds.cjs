@@ -20,7 +20,7 @@ test('Wildlife appears around a player, out of the starting meadow for predators
   advance(s,40,()=>{p.hp=100;});
   const beasts=s.actors.filter(a=>s.species[a.kind]);
   assert.ok(beasts.length>=4,'herds spawned');
-  for(const a of beasts) assert.ok(Number.isFinite(a.x+a.y+a.z+a.yaw+a.pitch));
+  for(const a of s.actors) assert.ok(Number.isFinite(a.x+a.y+a.z+a.yaw+a.pitch),a.name+' has a valid pose');
   // Travelling retires the old herds and never grows the population without limit.
   place(w,p,-292,-20);
   advance(s,20,()=>{p.hp=100;});
