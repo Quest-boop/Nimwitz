@@ -149,6 +149,7 @@ window.createWorld = function createWorld(scene, renderer){
   }
   function ray(x,y,z,dx,dy,dz,range=600){
     let result=Infinity,last=-Infinity;
+    if(!Number.isFinite(x+y+z+dx+dy+dz+range))return 0;
     // Sweep the line through each occupied cell, then refine terrain contacts.
     for(let d=0;;d=min(range,d+1)){
       let px=x+dx*d,pz=z+dz*d;
@@ -267,16 +268,28 @@ window.createWorld = function createWorld(scene, renderer){
   }
   const sky=new T.Mesh(new T.SphereGeometry(1,32,16),new T.ShaderMaterial({
     depthWrite:false,side:T.BackSide,fog:false,
+    uniforms:{low:{value:new T.Color()},mid:{value:new T.Color()},top:{value:new T.Color()},glow:{value:new T.Color()},
+      sun:{value:new T.Vector3(.46,.39,-1).normalize()},moon:{value:new T.Vector3(-.5,.62,-.6).normalize()},dark:{value:0},clock:{value:0}},
     vertexShader:`varying vec3 direction;
     void main(){direction=position;vec4 v=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);gl_Position=v.xyww;}`,
     fragmentShader:`varying vec3 direction;
+    uniform vec3 low,mid,top,glow,sun,moon;uniform float dark,clock;
+    float hash(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
     void main(){
       vec3 d=normalize(direction);
       float h=max(0.,d.y);
-      vec3 c=mix(vec3(.645,.826,.96),vec3(.055,.411,.813),smoothstep(-.04,.355,h));
-      c=mix(c,vec3(.02,.17,.56),smoothstep(.32,1.,h));
-      float s=max(0.,dot(d,normalize(vec3(.46,.39,-1.))));
-      c+=vec3(1.,.74,.41)*(.29*pow(s,11.)+.42*pow(s,160.)+.85*smoothstep(.99845,.99864,s));
+      vec3 c=mix(low,mid,smoothstep(-.04,.355,h));
+      c=mix(c,top,smoothstep(.32,1.,h));
+      float s=max(0.,dot(d,sun)),m=dot(d,moon);
+      c+=glow*(.29*pow(s,11.)+.42*pow(s,160.))+(1.-dark)*glow*.85*smoothstep(.99845,.99864,s);
+      if(dark>.01){
+        vec3 cell=floor(d*95.),f=fract(d*95.)-.5;float n=hash(cell);
+        float star=step(.986,n)*smoothstep(.3,.06,length(f))*(.65+.35*sin(clock*2.+n*900.));
+        c+=dark*star*smoothstep(.02,.25,h)*vec3(.85,.93,1.);
+        float disc=smoothstep(.9986,.9989,m),bite=smoothstep(.9984,.9988,dot(d,normalize(moon+vec3(.022,.012,0.))));
+        c=mix(c,vec3(.94,.96,.88),dark*disc*(1.-bite*.85));
+        c+=dark*vec3(.24,.33,.5)*.5*pow(max(0.,m),42.);
+      }
       gl_FragColor=vec4(c,1.);
       #include <colorspace_fragment>
     }`
@@ -291,7 +304,9 @@ window.createWorld = function createWorld(scene, renderer){
     }
   }
   const clouds=cloudBatch.add(new T.MeshBasicMaterial({vertexColors:true,fog:false}),false);
-  if(clouds)clouds.receiveShadow=false;
+  // Unlit materials follow the time of day through a multiplier.
+  const flat=[];
+  if(clouds){clouds.receiveShadow=false;flat.push([clouds.material,new T.Color(1,1,1)])}
 
   const chunks=[];
   function chunk(obj,x,z,dist){
@@ -352,7 +367,9 @@ window.createWorld = function createWorld(scene, renderer){
     }
     const waterMat=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
     m.add(waterMat,false);
-    let ocean=new T.Mesh(new T.PlaneGeometry(2500,2500),new T.MeshBasicMaterial({color:0x158dc2}));
+    flat.push([waterMat,new T.Color(1,1,1)]);
+    const deep=new T.MeshBasicMaterial({color:0x158dc2});flat.push([deep,deep.color.clone()]);
+    let ocean=new T.Mesh(new T.PlaneGeometry(2500,2500),deep);
     ocean.rotation.x=-PI*.5;ocean.position.y=-.12;scene.add(ocean);
     let glints=new Batch();
     for(let i=0;i<6000;i++){
@@ -652,6 +669,33 @@ window.createWorld = function createWorld(scene, renderer){
     for(let i=-1;i<=1;i++)solid(p.x-4,p.h,p.z+i*14,.25,6.25,.25);
     for(let j=-3;j<=3;j++)if(j)solid(p.x+6*j-2.5,p.h,p.z+15,5.03,1.52,.13);
   }
+  // Market stalls go in last so they never shift the seeded resource layout.
+  const stalls=[];
+  for(let p of pois)if(p.kind==='town'){
+    let at=null;
+    for(let i=0;i<60&&!at;i++){
+      let a=i*2.4,d=1+i*.19,x=p.x+2+d*sin(a),z=p.z+3+d*cos(a);
+      if(!blocked(x,z,2.1,p.h)&&!blocked(x,z-1.45,1.1,p.h))at={x,y:height(x,z),z,name:p.name};
+    }
+    if(!at)continue;
+    stalls.push(at);
+    let {x,y,z}=at,m=new Batch();
+    m.box(x,y+.48,z,3.1,.96,.95,0x8c5a34);m.box(x,y+1,z,3.35,.1,1.2,0xc08a4e);
+    for(let i=0;i<6;i++)m.box(x-1.3+i*.52,y+.48,z+.49,.46,.86,.05,i%2?0x9c683e:0x7d4e2e);
+    for(let s of [-1,1])for(let t of [-.5,1.9])m.box(x+s*1.6,y+1.35,z-t,.13,2.8,.13,timber);
+    for(let i=0;i<8;i++){
+      let u=x-1.89+i*.54;
+      m.quad([u,y+2.42,z+1.05],[u+.54,y+2.42,z+1.05],[u+.54,y+2.98,z-2.1],[u,y+2.98,z-2.1],i%2?0xf4e6c6:0xd8452e);
+      m.box(u+.27,y+2.3,z+1.05,.54,.26,.05,i%2?0xf4e6c6:0xd8452e);
+      m.quad([u,y+2.95,z-2.1],[u+.54,y+2.95,z-2.1],[u+.54,y+2.39,z+1.05],[u,y+2.39,z+1.05],i%2?0xbfb091:0x9e3322);
+    }
+    m.box(x-1.05,y+1.24,z,.62,.4,.5,0x4f6a44,.2);m.box(x-1.05,y+1.46,z,.66,.06,.54,0xffc049,.2);
+    m.poly(x,y+1.2,z+.1,.2,.19,.2,0xc8553a);m.poly(x+.33,y+1.18,z-.1,.17,.16,.17,0xd98a3c);
+    m.trunk(x+.95,y+1.05,z,.17,.15,.44,0xb23a28,8);m.box(x+1.32,y+1.15,z+.12,.24,.2,.34,0x57666b,-.3);
+    m.box(x+1.35,y+2.1,z+1.0,.2,.27,.2,0xffd778);m.box(x+1.35,y+2.27,z+1.0,.26,.07,.26,soot);
+    chunk(m.add(),x,z,220);
+    solid(x,y,z,3.3,1.05,1.1);
+  }
   // Bake broad ground contact shading into terrain colours. The directional
   // shadow map handles moving silhouettes at close range.
   if(!headless){
@@ -746,7 +790,7 @@ window.createWorld = function createWorld(scene, renderer){
     list.forEach(({n,scale,rot,k},i)=>{
       tr.position.set(n.x,n.y,n.z);tr.rotation.y=rot;tr.scale.setScalar(scale);tr.updateMatrix();
       obj.setMatrixAt(i,tr.matrix);obj.setColorAt(i,tmpColor.setRGB(k,k,k));
-      visuals[n.id]={obj,i,matrix:tr.matrix.clone(),alive:true};
+      visuals[n.id]={variant,obj,i,matrix:tr.matrix.clone(),alive:true};
     });
     scene.add(obj);chunk(obj,cx,cz,variant==='scrap'||variant==='stone'||variant==='metal'?214:314);
     const c=chunks[chunks.length-1];
@@ -764,9 +808,165 @@ window.createWorld = function createWorld(scene, renderer){
     }
     return {x:0,y:height(0,0),z:0};
   }
+  // ---- Time of day, weather and living scenery ------------------------------
+  const env={hour:9,light:1,rain:0,snow:0,storm:0,night:0,flash:0,biome:'grassland',sheltered:false,strike:null};
+  const lamps=[];
+  let warm=false,precip,birds,flies,skyHour=-1,skyWet=-1,shelterAt=0,boltAt=0;
+  const falling=[],shaking=new Map();
+  if(!headless){
+    for(let i=0;i<3;i++){const l=new T.PointLight(0xff9a45,0,i<2?19:24,1.6);lamps.push(l);scene.add(l)}
+    // Rain and snow share one wrapped volume of streaks around the camera.
+    const n=2600,p=new Float32Array(n*6),e=new Float32Array(n*2);
+    for(let i=0;i<n;i++){
+      const x=rand()*36,y=rand()*20,z=rand()*36;
+      p.set([x,y,z,x,y,z],i*6);e[i*2+1]=1;
+    }
+    const g=new T.BufferGeometry();
+    g.setAttribute('position',new T.BufferAttribute(p,3));g.setAttribute('end',new T.BufferAttribute(e,1));
+    precip=new T.LineSegments(g,new T.ShaderMaterial({transparent:true,depthWrite:false,
+      uniforms:{eye:{value:new T.Vector3()},clock:{value:0},speed:{value:20},len:{value:.6},sway:{value:0},tint:{value:new T.Color(0xbfdcf0)},alpha:{value:0}},
+      vertexShader:`attribute float end;uniform vec3 eye;uniform float clock,speed,len,sway;varying float fade;
+      void main(){vec3 p=position;
+        p.x+=sway*sin(clock*1.3+position.z*3.)+clock*1.6;p.z+=sway*cos(clock*1.1+position.x*2.);p.y-=clock*speed*(.8+.4*fract(position.x*7.));
+        p.xz=mod(p.xz-eye.xz,36.)-18.+eye.xz;p.y=mod(p.y-eye.y,20.)-8.+eye.y;
+        fade=smoothstep(18.,7.,length(p.xz-eye.xz));p.y+=end*len;p.x-=end*len*.08;
+        gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}`,
+      fragmentShader:'uniform vec3 tint;uniform float alpha;varying float fade;void main(){gl_FragColor=vec4(tint,alpha*fade);}'}));
+    precip.frustumCulled=false;precip.visible=false;scene.add(precip);
+    birds=new T.Group();
+    const wing=new T.BufferGeometry();
+    wing.setAttribute('position',new T.Float32BufferAttribute([0,0,-.28,0,0,.3,1.05,.0,.12],3));
+    const ink=new T.MeshBasicMaterial({color:0x27323a,side:T.DoubleSide});
+    for(let i=0;i<11;i++){
+      const b=new T.Group();
+      for(let s of [1,-1]){const w=new T.Mesh(wing,ink);w.scale.x=s;b.add(w)}
+      b.userData={r:16+rand()*26,a:rand()*TAU,h:rand()*9,s:.16+rand()*.1};birds.add(b);
+    }
+    scene.add(birds);
+    const f=new Float32Array(90*3);
+    for(let i=0;i<f.length;i++)f[i]=rand();
+    const fg=new T.BufferGeometry();fg.setAttribute('position',new T.BufferAttribute(f,3));
+    flies=new T.Points(fg,new T.ShaderMaterial({transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      uniforms:{eye:{value:new T.Vector3()},clock:{value:0},alpha:{value:0}},
+      vertexShader:`uniform vec3 eye;uniform float clock;varying float a;
+      void main(){vec3 p=position*vec3(44.,2.6,44.);float k=position.x*90.;
+        p.x+=sin(clock*.5+k)*2.;p.z+=cos(clock*.4+k*1.7)*2.;
+        p.xz=mod(p.xz-eye.xz,44.)-22.+eye.xz;p.y+=eye.y-1.1+sin(clock+k)*.4;
+        a=max(0.,sin(clock*1.4+k*3.))*smoothstep(22.,12.,length(p.xz-eye.xz));
+        vec4 v=viewMatrix*vec4(p,1.);gl_Position=projectionMatrix*v;gl_PointSize=min(9.,70./-v.z);}`,
+      fragmentShader:'uniform float alpha;varying float a;void main(){float d=length(gl_PointCoord-.5);gl_FragColor=vec4(.82,1.,.36,alpha*a*smoothstep(.5,.08,d));}'}));
+    flies.frustumCulled=false;scene.add(flies);
+  }
+  const tones={
+    //        horizon   zenith-mid top      fog      glow     light    sky fill ground   sun  fill flat
+    day:   [0xd3eafc,0x44abea,0x2573bf,0xcdeafa,0xffe0ab,0xffebc4,0xe0efff,0xf7d9c7,2.21,1.68,1],
+    dusk:  [0xffb27a,0xc97b92,0x4a4d8c,0xf0ac86,0xff9148,0xffbb8c,0xd3b4c8,0xb99484,1.7,1.25,.74],
+    night: [0x24406a,0x142b52,0x0a1734,0x1c3355,0x5b79a8,0x9dbbf0,0x6483b8,0x3a4a63,.62,.98,.3]
+  };
+  for(let k in tones)tones[k]=tones[k].map((v,i)=>i<8?new T.Color(v):v);
+  const now=tones.day.map(v=>v.isColor?v.clone():v),grey=new T.Color(0x8fa3ad),dim=new T.Color();
+  function paintSky(hour,wet){
+    // 0 at night, 1 once the sun is well up. Dusk peaks between them.
+    const e=cos((hour-12.75)/24*TAU)+.2,day=smooth(-.06,.42,e),dusk=smooth(-.24,.02,e)*(1-smooth(.12,.5,e));
+    const day2=smooth(-.12,.1,e);
+    env.night=1-day2;
+    for(let i=0;i<now.length;i++){
+      const a=tones.night[i],b=tones.day[i],c=tones.dusk[i];
+      if(a.isColor)now[i].copy(a).lerp(b,day2).lerp(c,dusk*.92);
+      else now[i]=mix(mix(a,b,day2),c,dusk*.6);
+    }
+    dim.copy(grey).multiplyScalar(mix(.16,1,day2));
+    for(let i of [0,1,2,3])now[i].lerp(dim,wet*.72);
+    const u=sky.material.uniforms;
+    u.low.value.copy(now[0]);u.mid.value.copy(now[1]);u.top.value.copy(now[2]);
+    u.glow.value.copy(now[4]).multiplyScalar((1-wet*.9)*(1-env.night*.96));
+    u.dark.value=env.night*(1-wet*.85)*(1-dusk*.6);
+    const t=(hour-5.9)/13.7*PI,sx=cos(t),sy=max(-.3,sin(t));
+    u.sun.value.set(sx*.95,sy*.78+.02,-.72).normalize();
+    scene.fog.color.copy(now[3]);scene.background.copy(now[3]);
+    const thick=max(wet*.42,env.night*.2);
+    scene.fog.near=62*(1-thick);scene.fog.far=335*(1-thick*.62);
+    sun.color.copy(now[5]);sun.intensity=now[8]*(1-wet*.5);
+    hemi.color.copy(now[6]);hemi.groundColor.copy(now[7]);hemi.intensity=now[9]*(1-wet*.12);
+    env.light=now[10]*(1-wet*.22);
+    dim.copy(now[5]).lerp(new T.Color(1,1,1),day);
+    if(env.night>.3)dim.lerp(new T.Color(.55,.72,1),env.night*.8);
+    for(let [m,base] of flat)m.color.copy(base).multiply(dim).multiplyScalar(env.light);
+    const high=max(.42,env.night>.5?.8:sy);
+    const lx=env.night>.5?-.55:sx*.95;
+    sunDir.set(lx*62+8,high*70,32-abs(sx)*6);
+  }
+  const sunDir=new T.Vector3(52,61,25);
+  // Fronts roll through on simulation time, so every player sees the same sky.
+  function front(t){
+    const k=noise(t,17.3,170)*.62+noise(t,91.7,61)*.38;
+    return t<200?0:smooth(.2,.44,k);
+  }
+  function weather(clock,p,dt){
+    const wet=front(clock),bio=biome(p.x,p.z);
+    env.biome=bio;env.storm+=(wet-env.storm)*min(1,dt*.5);
+    const rain=bio==='snow'||bio==='desert'?0:env.storm,snow=bio==='snow'?.32+.68*env.storm:0;
+    env.rain+=(rain-env.rain)*min(1,dt*.8);env.snow+=(snow-env.snow)*min(1,dt*.8);
+    if(clock>shelterAt||clock<shelterAt-2){
+      shelterAt=clock+.4;
+      env.sheltered=ray(p.x,(p.y||0)+1.7,p.z,0,1,0,14)<14;
+    }
+    env.strike=null;
+    if(env.rain>.7&&clock>boltAt){
+      if(boltAt)env.strike={x:p.x+rand()*200-100,z:p.z+rand()*200-100},env.flash=1;
+      boltAt=clock+9+rand()*24;
+    }
+    env.flash=max(0,env.flash-dt*3.2);
+    const amount=max(env.rain,env.snow),u=precip.material.uniforms;
+    precip.visible=amount>.03&&!env.sheltered;
+    if(precip.visible){
+      const s=env.snow>env.rain;
+      precip.geometry.setDrawRange(0,floor(2600*clamp(amount))*2);
+      u.eye.value.set(p.x,(p.y||0)+1.6,p.z);u.clock.value=clock%1000;
+      u.speed.value=s?1.9:21;u.len.value=s?.07:.95;u.sway.value=s?.7:0;
+      u.tint.value.set(s?0xffffff:0xc4e2f4).multiplyScalar(.45+.55*env.light);u.alpha.value=s?.95:.6;
+    }
+  }
+  function lamp(i,x,y,z,power,tone){
+    const l=lamps[i];if(!l)return;
+    l.position.set(x,y,z);l.intensity=power;if(tone)l.color.setHex(tone);
+  }
+  // Harvest feedback: struck nodes shudder, exhausted trees tip over.
+  function strike(n){if(!headless&&visuals[n.id])shaking.set(n.id,1)}
+  function topple(n,from){
+    const v=visuals[n.id];
+    if(headless||!v||n.type!=='wood')return;
+    const m=new T.Mesh(resourceMesh(v.variant),mat),pivot=new T.Group();
+    v.matrix.decompose(pivot.position,m.quaternion,m.scale);
+    m.castShadow=true;pivot.add(m);scene.add(pivot);
+    const dx=n.x-from.x,dz=n.z-from.z,l=hypot(dx,dz)||1;
+    falling.push({pivot,axis:new T.Vector3(dz/l,0,-dx/l),t:0,angle:.02,v:.3,n,landed:false});
+  }
+  function animate(dt,emit){
+    for(let [id,k] of shaking){
+      const v=visuals[id],left=k-dt*3.4;
+      if(left<=0||!nodes[id].left){shaking.delete(id);if(v.alive){v.obj.setMatrixAt(v.i,v.matrix);v.obj.instanceMatrix.needsUpdate=true}continue}
+      shaking.set(id,left);
+      v.matrix.decompose(tr.position,tr.quaternion,tr.scale);
+      tr.rotateX(sin(left*26)*.035*left);tr.rotateZ(cos(left*21)*.028*left);
+      if(nodes[id].type!=='wood')tr.scale.multiplyScalar(1-.07*left*abs(sin(left*18)));
+      tr.updateMatrix();v.obj.setMatrixAt(v.i,tr.matrix);v.obj.instanceMatrix.needsUpdate=true;
+    }
+    tr.rotation.set(0,0,0);
+    for(let i=falling.length-1;i>=0;i--){
+      const f=falling[i];f.t+=dt;
+      if(!f.landed){
+        f.v+=dt*(.5+3*sin(f.angle));f.angle+=f.v*dt;
+        if(f.angle>1.45){f.landed=true;f.angle=1.47;f.t=0;emit&&emit(f.n,f.axis)}
+        f.pivot.quaternion.setFromAxisAngle(f.axis,f.angle);
+      }else if(f.t>2.2)f.pivot.position.y-=dt*.9;
+      if(f.landed&&f.t>4.6){scene.remove(f.pivot);falling.splice(i,1)}
+    }
+  }
+
   let nextCull=-Infinity,lastX=Infinity,lastZ=Infinity;
   const hidden=new T.Matrix4().makeScale(0,0,0);
-  function update(time,player){
+  function update(time,player,hour,clock=time,dt=.016){
     if(headless)return;
     const x=player.x,y=player.y||0,z=player.z;
     if((x-lastX)**2+(z-lastZ)**2>4){
@@ -788,11 +988,33 @@ window.createWorld = function createWorld(scene, renderer){
       }
     }
     let cx=Math.round(x),cy=Math.round(y),cz=Math.round(z);
+    if(hour!==undefined){
+      // Lamps cost a lighting pass per pixel and are invisible in daylight. The first
+      // frame keeps them on so both shader variants compile behind the loading screen.
+      const lit=!warm||env.light<.86;warm=true;
+      if(lamps[0].visible!==lit)for(let l of lamps)l.visible=lit;
+      weather(clock,player,dt);
+      env.hour=hour;
+      // Repaint in small steps. The shadow map would shimmer if the sun never rested.
+      const step=floor(hour*24)/24,wet=Math.round(env.storm*40)/40;
+      if(step!==skyHour||wet!==skyWet||env.flash){skyHour=step;skyWet=wet;paintSky(hour,wet)}
+      if(env.flash>.02){hemi.intensity+=env.flash*2.4;sky.material.uniforms.mid.value.lerp(new T.Color(0xdfeaff),env.flash*.6)}
+      const u=sky.material.uniforms;u.clock.value=time%1000;
+      flies.material.uniforms.eye.value.set(x,ground(x,z)+1.6,z);flies.material.uniforms.clock.value=time%1000;
+      flies.material.uniforms.alpha.value=env.night*(env.biome==='snow'||env.biome==='desert'?0:1)*(1-env.rain);
+      flies.visible=flies.material.uniforms.alpha.value>.02;
+      birds.visible=env.night<.6&&env.storm<.5;
+      if(birds.visible)for(let b of birds.children){
+        const q=b.userData,a=q.a+time*q.s,flap=sin(time*7+q.a*9)*(sin(time*.7+q.a*4)>-.1?.6:.08);
+        b.position.set(floor(x/90)*90+45+sin(a)*q.r,max(ground(x,z),8)+31+q.h,floor(z/90)*90+20+cos(a)*q.r);
+        b.rotation.y=a+PI*.5+PI;b.children[0].rotation.z=flap;b.children[1].rotation.z=-flap;
+      }
+    }
     sun.target.position.set(cx,cy,cz);
-    sun.position.set(cx+52,cy+61,cz+25);
+    sun.position.set(cx+sunDir.x,cy+sunDir.y,cz+sunDir.z);
     clouds.position.set(x+sin(time*.017)*6,y*.83,z);
     water.position.x=sin(time*.78)*.44;water.position.z=cos(time*.45)*.31;
   }
   update(0,{x:0,y:height(0,0),z:0});
-  return {height,biome,nodes,pois,blocked,ray,safeSpawn,update,seed,spawn:{x:0,z:0}};
+  return {height,biome,nodes,pois,stalls,blocked,ray,safeSpawn,update,env,lamp,strike,topple,animate,front,seed,spawn:{x:0,z:0}};
 };

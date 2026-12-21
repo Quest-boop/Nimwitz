@@ -8,6 +8,7 @@ const {WebSocketServer, WebSocket} = require('ws');
 global.window = globalThis;
 global.THREE = require('./three.min.js');
 require('./world.js');
+require('./wilds.js');
 require('./bots.js');
 require('./sim.js');
 
@@ -40,7 +41,7 @@ function command(sim,client,msg){
       if(sim.attack(a,!!x)) client.events.push({type:'kick',yaw:a.yaw-yaw,pitch:a.pitch-pitch});
       break;
     }
-    case 'reload': case 'interact': case 'heal': case 'leave':
+    case 'reload': case 'interact': case 'heal': case 'eat': case 'leave':
       sim[msg.op](a); break;
     case 'equip': if(typeof x==='string' && Object.hasOwn(sim.weapons,x)) sim.equip(a,x); break;
     case 'craft': if(typeof x==='string' && Object.hasOwn(sim.recipes,x)) sim.craft(a,x); break;
@@ -52,6 +53,7 @@ function command(sim,client,msg){
     case 'transfer':
       if(resources.includes(x) && Number.isSafeInteger(y) && y) sim.transfer(a,x,y);
       break;
+    case 'trade': if(sim.actor(x) && Number.isSafeInteger(y)) sim.trade(a,sim.actor(x),y); break;
     case 'found': sim.found(a,clean(x,24),clean(y,7)); break;
     case 'rename': sim.rename(a,clean(x,20)); break;
     case 'accept': if(x===undefined || typeof x==='boolean') sim.accept(a,x); break;
@@ -67,14 +69,14 @@ function command(sim,client,msg){
 // Keep private inventory, AI state and other factions' chat off the wire.
 function avatar(a) {
   const {id,x,y,z,yaw,pitch,name,bot,weapon,armor,faction,rank,order,hp,
-    kills,deaths,stamina,ride,reloading,hurt,grounded,crouch,respawn,protection}=a;
+    kills,deaths,stamina,ride,reloading,hurt,grounded,crouch,respawn,protection,kind,maxHp,pose,boss}=a;
   return {id,x,y,z,yaw,pitch,name,bot,weapon,armor,faction,rank,order,hp,
-    kills,deaths,stamina,ride,reloading,hurt,grounded,crouch,respawn,protection};
+    kills,deaths,stamina,ride,reloading,hurt,grounded,crouch,respawn,protection,kind,maxHp,pose,boss};
 }
 function eventRef(a){
   if(!a) return null;
-  const {id,name,type,x,y,z,faction} = a;
-  return {id,name,type,x,y,z,faction};
+  const {id,name,type,x,y,z,yaw,faction,kind,bot,armor,weapon} = a;
+  return {id,name,type,x,y,z,yaw,faction,kind,bot,armor,weapon};
 }
 
 function createServer({dir=path.join(__dirname,'.nimwitz'),world=createWorld(null,null)}={}){
@@ -97,7 +99,7 @@ function createServer({dir=path.join(__dirname,'.nimwitz'),world=createWorld(nul
     fs.renameSync(file+'.tmp',file);
   }
   function notify(e){
-    const only = ['storage','toast','death','respawn'].includes(e.type);
+    const only = ['storage','toast','death','respawn','pickup','trade','banner'].includes(e.type);
     const ev = {...e};
     for(const k of ['a','source','b']) if(e[k]) ev[k]=eventRef(e[k]);
     if(e.node) ev.node = e.node.id;
@@ -111,7 +113,7 @@ function createServer({dir=path.join(__dirname,'.nimwitz'),world=createWorld(nul
     if(socket.readyState!==WebSocket.OPEN || socket.bufferedAmount>512*1024) return;
     const packet={
       self:a.id,time:sim.time,
-      actors:sim.actors.map(p=>p===a ? p : avatar(p)),
+      actors:sim.actors.filter(p=>!p.kind || Math.hypot(p.x-a.x,p.z-a.z)<230).map(p=>p===a ? p : avatar(p)),
       factions:sim.factions.map(f=>f.id===a.faction ? f : {...f,chat:[],storage:{}}),
       buildings:sim.buildings, loot:sim.loot,
       nodes:sim.save().nodes.map(([id,n])=>[id,n.left]), events:c.events

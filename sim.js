@@ -40,13 +40,32 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     door:part('Door','Squad access',0,{wood:4},4,3,.32,170),
     gate:part('Gate','Secure a chokepoint',0,{wood:6,scrap:2},4,3,.32,280),
     tower:part('Watchtower','Climb to the deck',0,{wood:10,stone:4},3.6,5.8,3.6,280),
+    campfire:part('Campfire','Warmth, light and slow healing',0,{wood:5,stone:2},1.2,.45,1.2,70),
     chest:part('Shared chest','Faction storage',0,{wood:5},1.5,.9,.9,150),
     spikes:part('Spikes','Damage trespassers',0,{wood:4},3.6,1,1,90),
     mine:part('Mine','Hidden area trap',1,{metal:2,scrap:2},.4,.16,.4,30),
     turret:part('Turret','Defend a 28 m radius',2,{metal:8,scrap:6},1.1,1.5,1.1,180),
     copter:part('Mini-copter','Press E to pilot',2,{wood:8,metal:10,scrap:8},2,2.75,5,260)
   };
-  const radius=38;
+  // Creatures share the actor pipeline, so ballistics, traps and snapshots need no
+  // special cases. Sizes are hit boxes in metres.
+  const species = {
+    deer:{name:'Deer',hp:55,w:.62,h:1.55,d:1.5,eye:1.35,walk:1.5,run:9.4,food:3},
+    boar:{name:'Boar',hp:95,w:.66,h:.98,d:1.35,eye:.7,walk:1.4,run:7.2,food:4,bite:16},
+    wolf:{name:'Wolf',hp:62,w:.5,h:1,d:1.45,eye:.85,walk:2.2,run:8.3,food:2,bite:12}
+  };
+  const wild=a=>species[a.kind];
+  const offers=[
+    {give:{wood:15},get:{scrap:5},name:'Timber for scrap'},
+    {give:{stone:12},get:{metal:5},name:'Stone for metal'},
+    {give:{food:2},get:{scrap:4},name:'Fresh meat for scrap'},
+    {give:{scrap:3},get:{ammo:45},name:'Ammo crate'},
+    {give:{scrap:4},get:{meds:2},name:'Medical supplies'},
+    {give:{scrap:6},get:{fuel:4},name:'Jerry cans'},
+    {give:{scrap:14,metal:6},get:{smg:1},name:'Crude SMG'},
+    {give:{scrap:20,metal:14},get:{bolt:1},name:'Bolt-action'}
+  ];
+  const radius=38, dayLength=1200;
   const actors=saved?.actors || [], buildings=saved?.buildings || [];
   const factions=saved?.factions || [], loot=saved?.loot || [];
   let time=saved?.time || 0, nextId=saved?.nextId || 1;
@@ -55,14 +74,17 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
   const faction=id=>id!=null && factions.find(f=>f.id===id) || null;
   const player=saved?actors.find(a=>!a.bot):spawn('Survivor',world.spawn,false);
   for(const a of actors){
-    a.stamina??=100; a.tired??=false; a.restAt??=0;
+    a.stamina??=100; a.tired??=false; a.restAt??=0; a.food??=0; a.fed??=0; a.maxHp??=100;
+    a.stats??={hunted:0,raiders:0,camps:0,trades:0};
   }
   const restock=saved?.restock || {};
   let nextRestock=time;
+  const shots=[];  // Recent gunfire, heard by NPCs and wildlife.
+  let warmAt=time;
   const depleted=new Map(saved?.nodes || []);
   for (const [id,n] of depleted) world.nodes[id].left=n.left;
   function save(){
-    return {time,nextId,actors,buildings,factions,loot,restock,nodes:[...depleted]};
+    return {time,nextId,actors:actors.filter(a=>!a.kind),buildings,factions,loot,restock,nodes:[...depleted]};
   }
   // Place caches inside enterable landmarks. Skip obstructed locations and
   // keep pickup timers in the save so reconnecting cannot duplicate supplies.
@@ -92,16 +114,18 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
   function notify(id,text){
     if(id) for(const a of actors) if(!a.bot && a.faction===id) message(a,text);
   }
-  function spawn(name,p,bot=true){
-    const a={id:nextId++,name,bot,faction:null,rank:'Member',order:null,kills:0,deaths:0,bench:0};
+  function spawn(name,p,bot=true,kind=null){
+    const a={id:nextId++,name,bot,faction:null,rank:'Member',order:null,kills:0,deaths:0,bench:0,
+      stats:{hunted:0,raiders:0,camps:0,trades:0}};
+    if(kind) a.kind=kind;
     reset(a,p);
     actors.push(a);
     return a;
   }
   function reset(a,p){
-    Object.assign(a,{x:p.x,y:max(-1,world.height(p.x,p.z)),z:p.z,yaw:0,pitch:-.12,hp:100,inv:empty(),
+    Object.assign(a,{x:p.x,y:max(-1,world.height(p.x,p.z)),z:p.z,yaw:0,pitch:-.12,hp:wild(a)?.hp??100,maxHp:wild(a)?.hp??100,inv:empty(),food:0,fed:0,pose:null,
       weapon:'axe',armor:0,guns:{},ammo:0,meds:0,fuel:0,ride:null,reloading:0,nextFire:0,respawn:0,
-      protection:time+45,hurt:-100,attacker:null,grounded:true,vy:0,crouch:false,burst:0,nextMed:0,stamina:100,tired:false,restAt:0});
+      protection:a.kind?0:time+45,hurt:-100,attacker:null,grounded:true,vy:0,crouch:false,burst:0,nextMed:0,stamina:100,tired:false,restAt:0});
   }
   function despawn(a){
     if(!a.bot || !actors.includes(a)) return;
@@ -109,6 +133,7 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     actors.splice(actors.indexOf(a),1);
   }
   function friendly(a,b){
+    if(a.kind==='trader' || b.kind==='trader' || a.kind && a.kind===b.kind) return true;
     return a===b || a.owner===b.id || b.owner===a.id ||
       !!(a.faction && (a.faction===b.faction || faction(a.faction)?.allies.includes(b.faction)));
   }
@@ -151,7 +176,7 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
   function invite(a,n){
     const f=faction(a.faction);
     if(!f || a.rank==='Member') return message(a,'Only officers and leaders can invite');
-    if(!n || n.faction || !n.hp) return message(a,'Choose an unaffiliated survivor');
+    if(!n || n.faction || !n.hp || n.kind) return message(a,'Choose an unaffiliated survivor');
     if(!n.bot){
       n.invitation=f.id;
       message(n,a.name+' invited you to '+f.name);
@@ -277,6 +302,38 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     a.nextMed=time+3; a.meds--; a.hp=min(100,a.hp+40);
     emit({type:'heal',a}); return true;
   }
+  function eat(a){
+    if(!a.hp || a.nextMed>time) return false;
+    if(!a.food) return message(a,'Hunt deer and boar for food');
+    if(a.hp>=100 && a.fed>time) return message(a,'Already well fed');
+    a.nextMed=time+1.6; a.food--; a.fed=time+90;
+    a.hp=min(100,a.hp+18); a.stamina=100; a.tired=false;
+    emit({type:'eat',a}); return true;
+  }
+  const holding=(a,k)=>Object.hasOwn(a.inv,k)?a.inv[k]:a[k]||0;
+  function trade(a,n,index){
+    const o=offers[index];
+    if(!o || !a.hp || n?.kind!=='trader') return false;
+    if(distance(a,n)>6) return message(a,'Move closer to trade');
+    const lack=Object.entries(o.give).filter(([k,v])=>holding(a,k)<v);
+    if(lack.length) return message(a,'Need '+lack.map(([k,v])=>(v-holding(a,k))+' '+k).join(', '));
+    for(const [k,v] of Object.entries(o.give)) if(Object.hasOwn(a.inv,k)) a.inv[k]-=v; else a[k]-=v;
+    for(const [k,v] of Object.entries(o.get)){
+      if(weapons[k]){
+        if(Object.hasOwn(a.guns,k)) a.ammo+=weapons[k].mag; else a.guns[k]=weapons[k].mag;
+      }else if(Object.hasOwn(a.inv,k)) a.inv[k]+=v; else a[k]+=v;
+    }
+    a.stats.trades++;
+    emit({type:'pickup',a,items:o.get}); return true;
+  }
+  // Creature contact attack. The caller checks reach and line of sight.
+  function bite(a,o){
+    if(!a.hp || a.nextFire>time || !wild(a)?.bite) return false;
+    a.nextFire=time+1.15;
+    emit({type:'bite',a}); return damage(o,wild(a).bite,a);
+  }
+  const say=(a,text)=>emit({type:'say',a,text});
+  const banner=(a,title,text,tone='')=>{ if(!a.bot) emit({type:'banner',a,title,text,tone}); };
   function local(b,x,z){
     const c=cos(b.yaw),s=sin(b.yaw),dx=x-b.x,dz=z-b.z;
     return {x:c*dx-s*dz,z:s*dx+c*dz};
@@ -311,7 +368,7 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
       if(buildings.some(b=>b.type==='flag' && hypot(x-b.x,z-b.z)<2*radius)) return 'Too close to another claim';
     } else {
       if(owner && owner!==f) return 'Claimed by '+owner.name;
-      if(!owner && !['bench','copter'].includes(type)) return 'Place inside your flag radius';
+      if(!owner && !['bench','copter','campfire'].includes(type)) return 'Place inside your flag radius';
     }
     const y=world.height(x,z);
     if(y<0 || abs(a.y-y)>8) return 'Requires dry ground';
@@ -364,24 +421,24 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     emit({type:'build',a,b});
     return true;
   }
-  const eye=a=>a.ride?1.7:a.crouch?1.12:1.62;
+  const eye=a=>wild(a)?wild(a).eye:a.ride?1.7:a.crouch?1.12:1.62;
   function move(a,forward,right,jump,sprint,descend,dt){
     if(!a.hp || !(dt>0)) return;
     dt=min(.1,dt);
-    const ride=building(a.ride), water=a.y<-.3;
+    const ride=building(a.ride), water=a.y<-.3, beast=wild(a);
     const len=max(1,hypot(forward,right));
     sprint=!!(sprint && !a.tired && !descend && !water && !ride && (forward || right));
     if(sprint){
-      a.stamina=max(0,a.stamina-13*dt); a.restAt=time+.7;
+      a.stamina=beast?100:max(0,a.stamina-13*dt); a.restAt=time+.7;
       if(!a.stamina) a.tired=true;
     }else if(a.restAt<=time){
-      a.stamina=min(100,a.stamina+17*dt);
+      a.stamina=min(100,a.stamina+(a.fed>time?26:17)*dt);
       if(a.stamina>=25) a.tired=false;
     }
-    const speed=ride?19:(water?3:descend?2.35:sprint?7.7:4.9)*(1-armor[a.armor].slow);
+    const speed=beast?(water?2.6:sprint?beast.run:beast.walk):ride?19:(water?3:descend?2.35:sprint?7.7:4.9)*(1-armor[a.armor].slow);
     const step=speed*dt/len, c=cos(a.yaw),s=sin(a.yaw);
     const dx=(right*c-forward*s)*step,dz=(-right*s-forward*c)*step;
-    a.crouch=!!descend && !ride;
+    a.crouch=!!descend && !ride && !beast;
     if(ride){
       const nx=a.x+dx,nz=a.z+dz;
       if(ride.fuel>0 && !blocked(nx,nz,.88,a.y,ride) && world.height(nx,nz)<a.y+1){
@@ -439,7 +496,8 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
       if(t<dist){ dist=t; obj=b; kind='building'; }
     }
     for(const n of actors) if(n!==a && n.hp && abs(n.x-p.x)<dist+1 && abs(n.z-p.z)<dist+1){
-      const t=intersect(p,d,n,.63+pad,eye(n)+.25+pad,.55+pad,n.yaw);
+      const q=wild(n);
+      const t=q?intersect(p,d,n,q.w+pad,q.h+pad,q.d+pad,n.yaw):intersect(p,d,n,.63+pad,eye(n)+.25+pad,.55+pad,n.yaw);
       if(t<dist){ dist=t; obj=n; kind='actor'; }
     }
     if(focus){
@@ -512,6 +570,8 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     }else{
       a.guns[key]--;
       a.protection=0;
+      shots.push({x:a.x,y:a.y,z:a.z,time,a:a.id});
+      if(shots.length>12) shots.shift();
       a.pitch=clamp(a.pitch+w.recoil*(ads ? .74 : 1),-1.5,1.5);
       a.yaw+=w.recoil*.42*sin(a.burst*1.38+.45);
       // Piecewise parabolic trajectory with the same drop for every shooter.
@@ -526,7 +586,7 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
         p=to;
       }
     }
-    const head=hit.kind==='actor' && to.y>=hit.obj.y+eye(hit.obj)-.19;
+    const head=hit.kind==='actor' && !wild(hit.obj) && to.y>=hit.obj.y+eye(hit.obj)-.19;
     let dealt=false;
     if(hit.kind==='actor' || hit.kind==='building'){
       a.protection=0;
@@ -573,6 +633,7 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     v.hp=max(0,v.hp-amount);
     emit({type:'hurt',a:v,amount,source,head});
     if(v.hp) return true;
+    if(v.kind){ fell(v,source); return true; }
     if(v.type){
       buildings.splice(buildings.indexOf(v),1);
       if(v.type==='flag') capture(v,source);
@@ -593,6 +654,18 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     }
     return true;
   }
+  // Wildlife and raiders leave a bag and are gone. Spawning is up to the wilds.
+  function fell(v,source){
+    const beast=wild(v), killer=source?.type?actor(source.owner):source;
+    v.deaths++; v.reloading=0;
+    if(killer?.stats){
+      if(beast) killer.stats.hunted++;
+      else { killer.kills++; killer.stats.raiders++; }
+    }
+    loot.push({id:nextId++,x:v.x,y:max(0,world.height(v.x,v.z)),z:v.z,inv:v.inv,guns:v.guns,armor:v.armor,
+      ammo:v.ammo,meds:v.meds,fuel:0,food:beast?beast.food:v.food,game:beast?v.kind:undefined,until:time+180});
+    emit({type:'kill',a:v,source});
+  }
   function interact(a){
     if(!a.hp) return false;
     const ride=building(a.ride);
@@ -608,6 +681,7 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
       return message(a,'No room to dismount');
     }
     const hit=target(a,4.5);
+    if(hit?.obj.kind==='trader'){ emit({type:'trade',a,b:hit.obj}); return true; }
     if(hit?.kind==='loot'){
       const l=hit.obj;
       for(const k in l.inv) a.inv[k]+=l.inv[k];
@@ -615,10 +689,13 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
         if(Object.hasOwn(a.guns,k)) a.ammo+=l.guns[k];
         else a.guns[k]=l.guns[k];
       }
-      a.ammo+=l.ammo; a.meds+=l.meds; a.fuel+=l.fuel; a.armor=max(a.armor,l.armor);
+      a.ammo+=l.ammo; a.meds+=l.meds; a.fuel+=l.fuel; a.food+=l.food||0; a.armor=max(a.armor,l.armor);
       loot.splice(loot.indexOf(l),1);
       if(l.site) restock[l.site]=time+360;
-      message(a,l.site?'Recovered supplies • '+l.site:'Recovered supplies'); return true;
+      const items={...l.inv,ammo:l.ammo,meds:l.meds,fuel:l.fuel,food:l.food||0};
+      for(const k in l.guns) items[k]=1;
+      if(l.armor) items['armor'+l.armor]=1;
+      emit({type:'pickup',a,items,site:l.site}); return true;
     }
     if(hit?.kind==='node'){
       if(hit.distance>weapons.axe.range) return message(a,'Move closer to gather');
@@ -655,7 +732,7 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
     if(b.nextFire>time) return;
     b.nextFire=time+.15;
     for(const a of actors){
-      if(!a.hp || friendly(a,b) || a.protection>time) continue;
+      if(!a.hp || friendly(a,b) || a.protection>time || gun && (a.kind==='deer' || a.kind==='boar')) continue;
       const d=distance(a,b);
       if(gun){
         if(d>28 || !visible(b,a)) continue;
@@ -684,14 +761,26 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
         if(y>0 && !blocked(x,z,.4,y)) return {x,z};
       }
     }
-    for(let j=0;j<10;j++){
-      const p=world.safeSpawn((a.id+a.deaths+j)%10);
-      if(!blocked(p.x,p.z,.4,p.y)) return p;
+    // Prefer a site no survivor can watch, so nobody pops into view.
+    let spare=null;
+    for(let j=0;j<14;j++){
+      const p=world.safeSpawn(j<10?(a.id+a.deaths+j)%10:a.id%50+j);
+      if(blocked(p.x,p.z,.4,p.y)) continue;
+      if(!a.bot || !actors.some(n=>!n.bot && n.hp && distance(n,p)<75)) return p;
+      spare=spare||p;
     }
+    if(spare) return spare;
     return world.spawn;
   }
   function tick(dt){
     time+=dt;
+    for(let i=actors.length-1;i>=0;i--) if(actors[i].kind && !actors[i].hp) actors.splice(i,1);
+    if(time>=warmAt){
+      warmAt=time+1;
+      for(const b of buildings) if(b.type==='campfire')
+        for(const a of actors) if(!wild(a) && a.hp && a.hp<a.maxHp && a.hurt<time-4 &&
+          distance(a,b)<5 && abs(a.y-b.y)<3) a.hp=min(a.maxHp,a.hp+2);
+    }
     for(const a of actors){
       if(!a.hp){
         if(a.respawn<=time){
@@ -722,9 +811,13 @@ window.createSim = function createSim(world, emit = () => {}, saved) {
   }
   const sim={
     player,actors,buildings,factions,loot,weapons,recipes,parts,armor,radius,dormant:[],
+    species,offers,shots,restock,dayLength,holding,
     actor,building,faction,friendly,claim,score,spawn,despawn,rename,found,invite,accept,promote,order,
     leave,chat,diplomacy,transfer,equip,craft,heal,blocked,canBuild,build,upgradeCost,upgrade,
-    eye,move,target,visible,reload,gather,attack,interact,tick,save,
+    eye,move,target,visible,reload,gather,attack,interact,tick,save,eat,trade,bite,say,banner,
+    get hour(){ return (8+time*24/dayLength)%24; },
+    get day(){ return 1+Math.floor((8+time*24/dayLength)/24); },
+    get night(){ const h=sim.hour; return h<5.6 || h>20; },
     get time(){ return time; }, set time(t){ time=t; }
   };
   const bots=window.createBots(sim,world);

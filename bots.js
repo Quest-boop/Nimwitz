@@ -33,8 +33,8 @@ window.createBots = function createBots(sim, world) {
       precision:between(.021,.034),foundAt:now+between(30,52),nextDeposit:now+30};
   }
   function population() {
-    const bots=sim.actors.filter(a=>a.bot);
-    const desired=min(names.length,max(0,names.length+1-(sim.actors.length-bots.length)));
+    const bots=sim.actors.filter(a=>a.bot && !a.kind), humans=sim.actors.filter(a=>!a.bot);
+    const desired=min(names.length,max(0,names.length+1-humans.length));
     let remove=bots.length-desired;
     for(const a of bots.slice().reverse()) {
       if(remove<=0) break;
@@ -43,7 +43,7 @@ window.createBots = function createBots(sim, world) {
       remove--;
     }
     for(let i=bots.length;i<desired;i++){
-      const slot=names.findIndex((_,s)=>!sim.actors.some(a=>a.bot&&a.ai?.slot===s));
+      const slot=names.findIndex((_,s)=>!sim.actors.some(a=>a.bot&&!a.kind&&a.ai?.slot===s));
       if(slot<0) break;
       const clan=slotClan(slot);
       let p;
@@ -52,6 +52,8 @@ window.createBots = function createBots(sim, world) {
         if(p.y<1 || sim.blocked(p.x,p.z,.52,p.y)) p=nearby(p,4);
       } else if(clan<0) p=world.safeSpawn([0,0,1,2,5][slot]);
       else p=nearby(world.safeSpawn(camp[clan]),10);
+      // Replacements arrive out of sight. The opening population may be anywhere.
+      if(slot && sim.time>10) for(let k=0;k<12 && humans.some(h=>distance(h,p)<80);k++) p=world.safeSpawn(10+floor(random()*50));
       const a=sim.spawn(names[slot],p);
       reset(a,slot);
       a.yaw=slot===0?2.6:random()*PI*2;
@@ -78,18 +80,87 @@ window.createBots = function createBots(sim, world) {
   }
   function look(a,p,height=1) {
     a.ai.yaw=atan2(a.x-p.x,a.z-p.z);
-    a.ai.pitch=atan2(p.y+height-a.y-sim.eye(a),distance(a,p));
+    a.ai.pitch=atan2((p.y??world.height(p.x,p.z))+height-a.y-sim.eye(a),distance(a,p));
+  }
+
+  // Bounded A* over a local grid. It runs only after steering stalls, and at most a
+  // few times per second for the whole population. The best partial route is kept.
+  let nextRoute=0;
+  function route(a,g) {
+    const size=1.25, far=distance(a,g), reach=min(1,30/(far||1));
+    const tx=Math.round((g.x-a.x)*reach/size), tz=Math.round((g.z-a.z)*reach/size);
+    const seen=new Map(), heap=[];
+    const guess=(i,j)=>hypot(i-tx,j-tz);
+    function push(n) {
+      let i=heap.push(n)-1;
+      while(i) {const p=(i-1)>>1;if(heap[p].f<=n.f) break;heap[i]=heap[p];i=p;}
+      heap[i]=n;
+    }
+    function pop() {
+      const top=heap[0], n=heap.pop();
+      if(heap.length) {
+        let i=0;
+        for(;;) {
+          let c=i*2+1;
+          if(c>=heap.length) break;
+          if(c+1<heap.length && heap[c+1].f<heap[c].f) c++;
+          if(heap[c].f>=n.f) break;
+          heap[i]=heap[c]; i=c;
+        }
+        heap[i]=n;
+      }
+      return top;
+    }
+    const start={i:0,j:0,y:a.y,g:0,f:guess(0,0),from:null};
+    let best=start,count=0;
+    push(start); seen.set(0,start);
+    while(heap.length && count++<760) {
+      const n=pop();
+      if(n.closed) continue;
+      n.closed=true;
+      if(guess(n.i,n.j)<guess(best.i,best.j)) best=n;
+      if(guess(n.i,n.j)<1.5) break;
+      for(let di=-1;di<=1;di++) for(let dj=-1;dj<=1;dj++) {
+        if(!di && !dj) continue;
+        const i=n.i+di,j=n.j+dj;
+        if(abs(i)>34 || abs(j)>34) continue;
+        const key=i*1000+j, old=seen.get(key), x=a.x+i*size,z=a.z+j*size,y=world.height(x,z);
+        const cost=n.g+hypot(di,dj)+max(0,y-n.y)*.6+(y<-.3?3:0);
+        if(old && (old.closed || old.g<=cost)) continue;
+        if(y-n.y>1.5*hypot(di,dj) || sim.blocked(x,z,.4,y)) continue;
+        if(di && dj && (sim.blocked(x,z-dj*size,.34,y) || sim.blocked(x-di*size,z,.34,y))) continue;
+        const next={i,j,y,g:cost,f:cost+guess(i,j)*1.15,from:n};
+        seen.set(key,next); push(next);
+      }
+    }
+    const path=[];
+    for(let n=best;n.from;n=n.from) path.unshift({x:a.x+n.i*size,z:a.z+n.j*size});
+    return path.length>1?path:null;
+  }
+  // Residents use their own doors and shut them again behind them.
+  function doors(a) {
+    const b=sim.buildings.find(b=>(b.type==='door'||b.type==='gate') && !b.open && b.faction && b.faction===a.faction && distance(a,b)<3.4);
+    if(b) {b.open=true;b.shutAt=sim.time+4;}
   }
 
   // Steering samples short arcs ahead, holding the chosen side while skirting walls.
   function steer(a,dt) {
     const ai=a.ai, g=ai.goal, now=sim.time;
     const walking=g && distance(a,g)>g.stop;
+    let to=g;
+    if(ai.path) {
+      if(!walking || ai.pathEnd<now || distance(ai.pathGoal,g)>7) ai.path=null;
+      else {
+        while(ai.path.length && distance(a,ai.path[0])<.8) ai.path.shift();
+        if(ai.path.length) to=ai.path[0]; else ai.path=null;
+      }
+    }
+    if(walking && a.pose) a.pose=null;
     let forward=0,right=0,jump=false;
     if(walking) {
       if(now>=ai.step) {
         ai.step=now+.115;
-        const direct=atan2(a.x-g.x,a.z-g.z);
+        const direct=atan2(a.x-to.x,a.z-to.z);
         let dir=direct;
         for(const offset of [0,.63,-.63,1.18,-1.18,1.72,-1.72,2.28,-2.28,PI]){
           dir=direct+offset*ai.side;
@@ -103,13 +174,21 @@ window.createBots = function createBots(sim, world) {
           ai.scan=now+1.8;
           ai.stuck=ai.last && distance(a,ai.last)<1.6 ? ai.stuck+1:0;
           ai.last={x:a.x,z:a.z};
-          if(ai.stuck) { jump=true; ai.side*=-1; }
+          if(ai.stuck) {
+            jump=true; ai.side*=-1;
+            doors(a);
+            if(!ai.path && nextRoute<=now) {
+              nextRoute=now+.12;
+              ai.path=route(a,g); ai.pathGoal={x:g.x,z:g.z}; ai.pathEnd=now+14;
+              if(ai.path) ai.stuck=0;
+            }
+          }
           if(ai.stuck>=2) {
             ai.avoid=now+6;
             ai.detour=nearby(a,14);
             ai.skip=ai.node;
             ai.node=null;
-            ai.stuck=0;
+            ai.stuck=0; ai.path=null;
           }
         }
         ai.dir=dir;
@@ -117,14 +196,14 @@ window.createBots = function createBots(sim, world) {
       const diff=ai.dir-a.yaw;
       forward=cos(diff);
       right=-sin(diff);
-      if(!ai.target) { ai.yaw=ai.dir; ai.pitch=0; }
+      if(!ai.target && !ai.prey) { ai.yaw=ai.dir; ai.pitch=0; }
     } else ai.last=null;
     if(ai.yaw!==undefined) {
       const t=min(1,dt*8);
       a.yaw+=angle(ai.yaw-a.yaw)*t;
       a.pitch+=(ai.pitch-a.pitch)*t;
     }
-    sim.move(a,forward,right,jump,!!g?.sprint,false,dt);
+    sim.move(a,forward,right,jump,!!g?.sprint,!!ai.duck && !!ai.target && !walking,dt);
   }
 
   function gun(a) {
@@ -136,25 +215,30 @@ window.createBots = function createBots(sim, world) {
       if(!a.meds) sim.craft(a,'med');
       if(a.meds && sim.heal(a)) a.ai.healAt=sim.time+6;
     }
+    if(a.food && a.hp<82 && a.hurt<sim.time-3) sim.eat(a);
     if(!a.ammo && Object.keys(a.guns).length) sim.craft(a,'ammo');
   }
   function threat(a) {
     const ai=a.ai, now=sim.time, f=sim.faction(a.faction), base=flagOf(a);
     let best=11,target=null;
     for(const o of sim.actors) {
-      if(a===o || !alive(o) || sim.friendly(a,o) || o.protection>now) continue;
+      if(a===o || !alive(o) || sim.friendly(a,o) || o.protection>now || o.kind==='deer') continue;
+      const wild=o.kind==='raider' || o.kind==='wolf';
+      if(o.kind==='boar' && !(a.attacker===o.id && a.hurt>now-7)) continue;
       const d=distance(a,o);
       if(d>58 || (!gun(a) && d>11)) continue;
-      const revenge=a.attacker===o.id && a.hurt>now-7;
+      let revenge=a.attacker===o.id && a.hurt>now-7;
+      // Crewmates answer each other's calls for help.
+      if(!revenge && f && d<42) revenge=sim.actors.some(n=>n!==a && n.faction===f.id && n.hp && n.attacker===o.id && n.hurt>now-5);
       const ordered=a.order==='attack' || ai.raid===o.faction && o.faction;
       if(!revenge) {
         if(ai.rest>now && ai.ignore===o.id) continue;
         if(!o.bot && (distance(o,world.spawn)<52 || !o.faction && o.weapon==='axe')) continue;
-        if(!a.faction && !ordered) continue;
-        if(!o.faction && !ordered && d>14) continue;
+        if(!a.faction && !ordered && !wild) continue;
+        if(!o.faction && !ordered && d>(o.kind==='wolf'?20:wild?38:14)) continue;
       }
       // Judge conspicuous equipment, never an opponent's private inventory.
-      const danger=o.weapon!=='axe';
+      const danger=o.weapon!=='axe' || wild;
       const loot=o.armor*2 + (sim.loot.some(l=>distance(l,o)<5)?7:0);
       const score= (revenge?80:0)+(ordered?55:0)+(f?.wars.includes(o.faction)?35:0)
         +(base && distance(o,base)<sim.radius?26:0)+(ai.target===o.id?16:0)
@@ -168,6 +252,17 @@ window.createBots = function createBots(sim, world) {
     ai.ignore=ai.target;
     ai.rest=sim.time+between(24,55);
     ai.target=null;
+  }
+  function shelter(a,o) {
+    let best=null,score=Infinity;
+    for(let i=0;i<12;i++) {
+      const t=random()*PI*2,d=between(2.5,9),x=a.x+d*sin(t),z=a.z+d*cos(t),y=world.height(x,z);
+      if(y<.4 || abs(y-a.y)>3 || sim.blocked(x,z,.5,y)) continue;
+      const ex=x-o.x,ey=y+1.2-o.y-sim.eye(o),ez=z-o.z,l=hypot(ex,ey,ez);
+      if(l<5 || world.ray(o.x,o.y+sim.eye(o),o.z,ex/l,ey/l,ez/l,l)>l-.6) continue;
+      if(d<score) {score=d;best={x,z};}
+    }
+    return best;
   }
   function engage(a,o,building=false) {
     const ai=a.ai,now=sim.time,d=distance(a,o);
@@ -185,7 +280,18 @@ window.createBots = function createBots(sim, world) {
     if(weapon!=='axe' && !a.guns[weapon] && !a.reloading) sim.reload(a);
     const preferred=weapon==='axe'?2:weapon==='bolt'?32:weapon==='smg'?11:17;
     if(d>preferred || building) goal(a,o,building?min(preferred,6):preferred-.4,d>preferred+4);
-    else if(now>=(ai.strafeAt||0)) {
+    // Break line of sight to reload or when hit, then peek out again.
+    if(!building && weapon!=='axe' && (a.reloading || a.hurt>now-1.2) && now>=(ai.coverAt||0)) {
+      ai.coverAt=now+between(4,7);
+      ai.hide=shelter(a,o);
+      ai.hideEnd=now+between(1.8,3);
+    }
+    if(ai.hide && ai.hideEnd>now && !building) {goal(a,ai.hide,.7,true);return;}
+    ai.hide=null;
+    if(d>14 && now>=(ai.duckAt||0)) {ai.duckAt=now+between(2,5);ai.duck=random()<.45;}
+    else if(d<=14) ai.duck=false;
+    if(d>preferred || building) return;
+    if(now>=(ai.strafeAt||0)) {
       ai.strafeAt=now+between(1,2.4);
       const v=atan2(a.x-o.x,a.z-o.z)+between(-1.25,1.25);
       ai.strafe={x:a.x+4*sin(v),z:a.z+4*cos(v)};
@@ -194,12 +300,12 @@ window.createBots = function createBots(sim, world) {
   function fire(a) {
     const ai=a.ai,now=sim.time;
     const o=ai.breach ? sim.building(ai.target) : sim.actor(ai.target);
-    if(!o || o.hp<=0 || sim.friendly(a,o)) return;
+    if(!o || o.hp<=0 || sim.friendly(a,o) || ai.hide) return;
     const d=distance(a,o);
     // Perception lags movement. Errors persist for several frames and through recoil.
     if(now>=ai.aimAt) {
       ai.aimAt=now+between(.13,.31);
-      look(a,o,ai.breach?min(1.65,sim.parts[o.type].h*.55):1.08);
+      look(a,o,ai.breach?min(1.65,sim.parts[o.type].h*.55):sim.species[o.kind]?sim.species[o.kind].h*.6:o.crouch?.75:1.08);
       const blur=ai.precision+.22/max(4,d);
       ai.yaw+=between(-blur,blur);
       ai.pitch+=between(-blur,blur)*.82;
@@ -260,9 +366,9 @@ window.createBots = function createBots(sim, world) {
   function scavenge(a) {
     const ai=a.ai;
     if(ai.lootAt>sim.time) return false;
-    const bag=sim.loot.find(l=>distance(a,l)<9 && distance(world.spawn,l)>30);
+    const bag=sim.loot.find(l=>(distance(a,l)<9 || l.game && distance(a,l)<50) && distance(world.spawn,l)>30);
     if(!bag) return false;
-    if(ai.loot!==bag.id){ai.loot=bag.id;ai.searchUntil=sim.time+4;}
+    if(ai.loot!==bag.id){ai.loot=bag.id;ai.searchUntil=sim.time+(distance(a,bag)>9?14:4);}
     if(sim.time>=ai.searchUntil){ai.lootAt=sim.time+22;ai.loot=null;return false;}
     if(distance(a,bag)>2.8) goal(a,bag,2);
     else {
@@ -278,7 +384,7 @@ window.createBots = function createBots(sim, world) {
     ['bench', 2.7, 1], ['chest', -2.6, 1], ['gate',0,-7],
     ['wall',-4.1,-7], ['wall',4.1,-7], ['tower',7.2,4],
     ['door',0,7], ['wall',4.1,7], ['wall',-4.1,7],
-    ['spikes',-4,-9], ['mine',1,-11], ['turret',-6.5,0]
+    ['spikes',-4,-9], ['mine',1,-11], ['turret',-6.5,0], ['campfire',3.4,-3.2]
   ];
   function project(a,f,base,autonomous) {
     const craft=k=>({craft:k,cost:sim.recipes[k].cost});
@@ -363,6 +469,46 @@ window.createBots = function createBots(sim, world) {
     }
   }
 
+  // Small talk, night fires and hunting give survivors a life between jobs.
+  const lines={
+    hello:['Hey there.','Good to see a friendly face.','You new out here?','Stay sharp.','Got any scrap to spare?','Westreach treats you fair, mostly.'],
+    armed:['Easy with that thing.','Mind where you point it.','Nice piece.'],
+    night:['Wolves come out after dark.','Get by a fire, friend.','I hate the nights here.'],
+    crew:['Ready when you are.','Base is looking good.','Say the word.','We hold this ground.'],
+    hurt:['You look rough. Eat something.','You need a medkit.']
+  };
+  const pick=a=>a[floor(random()*a.length)];
+  function greet(a) {
+    const ai=a.ai, now=sim.time;
+    if(ai.greetAt>now) return false;
+    const h=sim.actors.find(o=>!o.bot && o.hp && distance(a,o)<7.5);
+    if(!h || a.faction && a.faction!==h.faction && sim.faction(a.faction)?.wars.includes(h.faction) || !sim.visible(a,h)) return false;
+    ai.greetAt=now+between(45,90);
+    ai.chatEnd=now+2.6; ai.guest=h.id;
+    a.pose='wave'; a.poseEnd=now+1.8;
+    sim.say(a,pick(lines[h.hp<45?'hurt':a.faction && a.faction===h.faction?'crew':sim.night?'night':h.weapon!=='axe'?'armed':'hello']));
+    return true;
+  }
+  function campfire(a,base) {
+    if(!sim.night || !base || a.ai.slot%3===0) return false;
+    const fire=sim.buildings.find(b=>b.type==='campfire' && b.faction===a.faction && distance(b,base)<sim.radius);
+    if(!fire) return false;
+    const t=a.ai.slot*2.1, seat={x:fire.x+2.1*sin(t),z:fire.z+2.1*cos(t)};
+    if(distance(a,seat)>1.1) goal(a,seat,.8,distance(a,seat)>14);
+    else {look(a,fire,.5);a.pose='sit';a.poseEnd=sim.time+2;}
+    return true;
+  }
+  function hunt(a) {
+    const ai=a.ai;
+    if(ai.huntAt>sim.time || a.food>2 || !gun(a)) return false;
+    const deer=sim.actors.find(o=>(o.kind==='deer'||o.kind==='boar') && o.hp && distance(a,o)<48 && sim.visible(a,o));
+    if(!deer) return false;
+    if(ai.target!==deer.id) ai.huntAt=0;
+    engage(a,deer);
+    if(!ai.target) ai.huntAt=sim.time+60;
+    return true;
+  }
+
   // A pair can raid an established, populated settlement. The cooldown is global
   // as well as per-crew so independent clans don't converge on the same player.
   function planRaid(a,f,base) {
@@ -440,8 +586,15 @@ window.createBots = function createBots(sim, world) {
     }
     const enemy=threat(a);
     if(enemy) {engage(a,enemy);return;}
-    if(old && !ai.breach) disengage(a);
+    const quarry=sim.actor(old);
+    if(old && !ai.breach && !(quarry?.hp && sim.species[quarry.kind])) disengage(a);
     if(ai.avoid>now){ai.target=null;goal(a,ai.detour,2,true);return;}
+    if(a.pose && a.poseEnd<now) a.pose=null;
+    if(greet(a) || ai.chatEnd>now) {
+      const h=sim.actor(ai.guest);
+      if(h) look(a,h,1.5);
+      ai.target=null; return;
+    }
     if(f?.human && !leader){ai.target=null;patrol(a,base||ai.home);return;}
     if(f && a.order){
       if(a.order!=='attack') ai.target=null;
@@ -451,8 +604,10 @@ window.createBots = function createBots(sim, world) {
       planRaid(a,f,base);
       if(ai.raid && raid(a,sim.building(sim.faction(ai.raid)?.flag))) return;
     }
+    if(hunt(a)) return;
     ai.target=null;
     if(scavenge(a)) return;
+    if(autonomous && campfire(a,base)) return;
     const p=project(a,f,base,autonomous);
     if(p) work(a,f,base,p,autonomous);
     else if(autonomous && ai.slot%3===1 && min(...Object.values(f.storage))<42) gatherForCrew(a,f);
@@ -460,13 +615,19 @@ window.createBots = function createBots(sim, world) {
   }
   function tick(dt) {
     if(sim.time>=countAt) population();
+    wilds.tick(dt);
+    for(const b of sim.buildings) if(b.shutAt && b.shutAt<sim.time) {
+      if(sim.actors.some(n=>n.hp && distance(n,b)<2.4)) b.shutAt=sim.time+1;
+      else {b.open=false;b.shutAt=0;}
+    }
     for(const a of sim.actors){
-      if(!a.bot || !alive(a)) continue;
+      if(!a.bot || a.kind || !alive(a)) continue;
       if(!a.ai || a.deaths!==a.ai.deaths) reset(a,a.ai?.slot??names.indexOf(a.name));
       if(sim.time>=a.ai.think) think(a);
       steer(a,dt);
       if(a.ai.target) fire(a);
     }
   }
-  return {start:population,tick};
+  const wilds=window.createWilds(sim,world,{between,distance,alive,goal,look,steer,engage,fire,support,gun,angle});
+  return {start:population,tick,wilds};
 };

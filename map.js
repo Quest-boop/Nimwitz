@@ -52,7 +52,8 @@ window.createMap = function (world,sim) {
     for(const poi of world.pois){
       const x=X(poi.x),y=Z(poi.z);
       if(mini && (x<0||y<0||x>L||y>L)) continue;
-      circle(c,x,y,mini?16:10,dark,'#fff',2);
+      const wary=['outpost','mine','cave','monument'].includes(poi.kind);
+      circle(c,x,y,mini?16:10,wary?'#7d2a1e':dark,wary?'#ff9d80':'#fff',2);
       c.save();c.translate(x,y);c.fillStyle='#fff';
       if(mini){
         if(poi.kind==='town'||poi.kind==='outpost') c.fill(new Path2D('M-10 0L0 -9 10 0 H7 V8 H2 V2 H-2 V8 H-7 V0Z'));
@@ -61,6 +62,13 @@ window.createMap = function (world,sim) {
         c.font='700 24px Display';c.lineWidth=6;c.strokeStyle='#142321df';c.strokeText(poi.name,0,24);c.fillText(poi.name,0,24);
       }c.restore()
     }
+    for(const q of world.stalls||[]){
+      const x=X(q.x),y=Z(q.z);
+      if(mini&&(x<0||y<0||x>L||y>L))continue;
+      circle(c,x,y+(mini?0:-20),mini?11:9,gold,dark,3);c.fillStyle=dark;c.font='700 '+(mini?17:14)+'px Body';c.fillText('$',x,y+(mini?1:-19))
+    }
+    for(const b of sim.buildings)if(b.type==='campfire'&&sim.friendly(p,b))circle(c,X(b.x),Z(b.z),5,'#ff8b3a',dark,2);
+    for(const a of sim.actors)if(a.kind==='raider'&&a.hp&&(a.attacker===p.id||a.hurt>sim.time-6)&&Math.hypot(a.x-p.x,a.z-p.z)<90)circle(c,X(a.x),Z(a.z),6,'#ff5a3c',dark,3);
     for(const a of sim.actors)if(a!==p&&a.hp&&sim.friendly(p,a))circle(c,X(a.x),Z(a.z),7,'#88ffe7',dark,3);
     if(mark){
       let x=X(mark.x),z=Z(mark.z);
