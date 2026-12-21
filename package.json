@@ -6,7 +6,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server.cjs",
-    "test": "node --test server.test.cjs tests/sim.cjs tests/world.cjs",
+    "test": "node --test server.test.cjs tests/sim.cjs tests/world.cjs tests/wilds.cjs",
     "test:sim": "node tests/sim.cjs"
   },
   "dependencies": { "ws": "8.23.4" }

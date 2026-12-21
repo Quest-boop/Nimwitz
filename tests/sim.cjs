@@ -4,6 +4,7 @@ const {test} = require('node:test');
 global.window = global;
 global.THREE = require('../three.min.js');
 require('../world.js');
+require('../wilds.js');
 require('../bots.js');
 require('../sim.js');
 
@@ -31,7 +32,7 @@ function range(events=[]){
 }
 test('Westreach • gather all four resources from spawn and resume the world',()=>{
   const w=createWorld(), sim=createSim(w), a=sim.player;
-  assert.equal(sim.actors.filter(n=>n.bot).length,20);
+  assert.equal(sim.actors.filter(n=>n.bot && !n.kind).length,20);
   assert.equal(a.weapon,'axe');
   assert.deepEqual(a.inv,{wood:0,stone:0,metal:0,scrap:0});
   for(const key of Object.keys(a.inv)){

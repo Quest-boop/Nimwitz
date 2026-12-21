@@ -284,6 +284,13 @@
     group('rotate(28 8 30)',path(steel,'6 18 H10 V42 H6Z',1.5))+circle(8,30,5,ink)+
     circle(8,30,3,gold)+bolts(26,35,45,42);
 
+  art.food = path('b5493a','14 30 L22 15 38 8 52 13 57 26 50 39 34 46 22 43Z',2.5)+facets(
+      'd9705a','14 30 L22 15 38 8 52 13 38 18 26 26 22 43Z','8c3029','34 46 L50 39 57 26 52 30 38 38 22 43Z',
+      'f3c9a4','30 21 L39 17 46 20 45 27 36 32 29 29Z','fff1dc','33 23 L39 20 43 22 42 26 36 29 32 27Z')+
+    path('f3ead6','20 36 L27 43 15 54 14 60 8 60 8 55 3 55 4 49 10 48Z',2.2)+facets('cfc2a5','27 43 L15 54 14 60 12 60 13 52 24 40Z');
+  art.campfire = path(wood,'4 50 L12 45 60 57 58 62 50 63Z',2)+path(darkWood,'60 50 L52 45 4 57 6 62 14 63Z',2)+
+    path('ff6a26','32 3 L42 20 47 18 53 36 46 50 32 55 18 50 11 36 17 24 23 29Z',2.3)+facets(
+      'ffa22e','33 16 L40 30 44 29 46 39 40 49 32 52 24 49 19 40 24 33 27 36Z','ffdf73','32 29 L38 40 36 48 32 50 27 47 26 41Z');
   const icons = Object.create(null);
   for (const [name, shapes] of Object.entries(art)) {
     icons[name] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">'+shapes+'</svg>';

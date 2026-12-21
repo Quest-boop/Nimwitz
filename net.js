@@ -20,7 +20,7 @@ window.joinServer = function joinServer(world,onEvent){
       // Keep a read-only mirror for target, canBuild, faction, and HUD queries.
       sim=createSim(world,()=>{},{time:packet.time,actors:[],factions:[],buildings:[],loot:[],nodes:[]});
       sim.online=true;
-      for(const op of ['reload','equip','heal','craft','build','upgrade','interact',
+      for(const op of ['reload','equip','heal','eat','trade','craft','build','upgrade','interact',
           'transfer','found','invite','promote','order','leave','chat','diplomacy','rename','accept']){
         sim[op]=(_player,...args)=>send(op,args.map(v=>v?.id ?? v));
       }
